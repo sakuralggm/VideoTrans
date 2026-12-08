@@ -71,7 +71,7 @@ class WorkflowTests(unittest.TestCase):
         self.temp.cleanup()
 
     def create(self):
-        return self.manager.create({"video": str(self.video), "language": "zh-CN"})["id"]
+        return self.manager.create({"video": str(self.video), "language": "zh-CN", "extract_audio": False})["id"]
 
     def upload(self, url, data, headers, **kwargs):
         self.assertNotIn("Authorization", headers)
@@ -397,7 +397,7 @@ class UploadCacheTests(unittest.TestCase):
         return Response()
 
     def execute(self,video=None,**options):
-        task_id=self.manager.create({"video":str(video or self.video),**options})["id"]
+        task_id=self.manager.create({"video":str(video or self.video),"extract_audio":False,**options})["id"]
         self.manager.run_task(task_id,self.key)
         task=self.manager.tasks[task_id]
         self.assertEqual(task["stage"],"completed",task.get("error"))
@@ -466,7 +466,7 @@ class UploadCacheTests(unittest.TestCase):
     def test_simultaneous_identical_files_upload_only_once(self):
         other=self.root / "same-content.mp4"
         other.write_bytes(self.video.read_bytes())
-        ids=[self.manager.create({"video":str(video)})["id"] for video in (self.video,other)]
+        ids=[self.manager.create({"video":str(video),"extract_audio":False})["id"] for video in (self.video,other)]
         entered,release=threading.Event(),threading.Event()
         def delayed_upload(*args,**kwargs):
             entered.set()
@@ -488,7 +488,7 @@ class UploadCacheTests(unittest.TestCase):
         self.assertEqual(sum(bool(self.manager.tasks[task_id].get("cache_reused")) for task_id in ids),1)
 
     def test_changed_bytes_while_uploading_are_not_submitted_or_cached(self):
-        task_id=self.manager.create({"video":str(self.video)})["id"]
+        task_id=self.manager.create({"video":str(self.video),"extract_audio":False})["id"]
         client=FakeClient(self.key)
         self.manager.client_factory=lambda key:client
         def changed_upload(url,data,**kwargs):

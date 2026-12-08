@@ -24,11 +24,13 @@ import requests
 from media import TaskError, inspect_video, validate_srt
 from credentials import CredentialStore
 from upload_cache import UploadCache, credential_scope, LIFETIME, EXPIRY_MARGIN
+from audio_extract import AudioUnavailable, cleanup_audio, extract_audio, find_tools, shift_srt
 
 ROOT = Path(__file__).resolve().parent
 API = "https://mediakit.cn-beijing.volces.com/api/v1"
-ACTIVE = {"queued", "hashing", "preparing", "uploading", "submitting", "recognizing", "downloading"}
+ACTIVE = {"queued", "hashing", "extracting", "preparing", "uploading", "submitting", "recognizing", "downloading"}
 STAGES = {"queued": "排队中", "hashing": "校验文件内容", "preparing": "准备上传", "uploading": "上传视频",
+          "extracting": "提取原音轨",
           "submitting": "提交识别", "recognizing": "云端识别", "downloading": "保存字幕",
           "completed": "已完成", "failed": "失败", "paused": "已暂停"}
 
@@ -191,17 +193,25 @@ class Manager:
         temporary.replace(self.state_path)
 
     def public(self, task):
-        fields = {k: v for k, v in task.items() if k not in {"file_id", "client_token", "fingerprint", "credential_scope"}}
+        fields = {k: v for k, v in task.items() if k not in {"file_id", "client_token", "fingerprint", "credential_scope", "source_sha256"}}
         fields["stage_label"] = STAGES.get(task["stage"], task["stage"])
+        if task["stage"] == "uploading" and task.get("upload_kind") == "audio":
+            fields["stage_label"] = "上传音频"
         fields["output_exists"] = task["stage"] == "completed" and Path(task["output"]).is_file()
         return fields
 
     def snapshot(self):
+        try:
+            find_tools()
+            audio_tools_available = True
+        except AudioUnavailable:
+            audio_tools_available = False
         with self.lock:
             return {"tasks": [self.public(t) for t in reversed(list(self.tasks.values()))],
                     "key_configured": bool(self.key), "key_remembered": self.credential_store.exists(),
                     "credential_notice": self.credential_notice, "server_time": time.time(),
                     "parallelism": self.parallelism, "local_running": len(self.running),
+                    "audio_extraction_available": audio_tools_available,
                     "cloud_slots_reserved": sum(1 for t in self.tasks.values() if t.get("task_id")
                         and t["stage"] in {"paused", "failed"} and not t.get("cloud_failed") and not t.get("cloud_finished"))}
 
@@ -236,6 +246,7 @@ class Manager:
                     if not isinstance(video, str):
                         raise ValueError("视频路径无效。")
                     request = {"video": video, "language": body.get("language", "zh-CN"),
+                               "extract_audio": body.get("extract_audio", True),
                                "speaker_info": bool(body.get("speaker_info")), "force_upload":bool(body.get("force_upload"))}
                     if directory:
                         request["output"] = str(directory / Path(video).with_suffix(".srt").name)
@@ -305,6 +316,7 @@ class Manager:
                 "batch_id": batch_id, "batch_submitted_at": batch_submitted_at,
                 "fingerprint": fingerprint, "language": language, "speaker_info": bool(body.get("speaker_info")),
                 "force_upload":bool(body.get("force_upload")),
+                "extract_audio": bool(body.get("extract_audio", True)), "upload_kind": "video",
                 "size": info["size_bytes"], "duration": info["duration_seconds"], "stage": "queued",
                 "detail": "等待可用并发槽位后开始。", "bytes_uploaded": 0, "rate": 0,
                 "created_at": time.time(), "updated_at": time.time(), "client_token": uuid.uuid4().hex,
@@ -374,31 +386,98 @@ class Manager:
                 self.running.discard(task_id)
                 self.wake.set()
 
-    def ensure_upload(self, task_id, task, key, client, stop, check):
+    def prepare_audio_input(self, task_id, task, check):
+        video = Path(task["video"])
+        if not task.get("extract_audio"):
+            return video
+        self.update(task_id, stage="hashing", detail="校验原视频内容，准备提取原音轨。", hash_bytes=0, hash_size=task["size"])
+        hasher, hashed, last = hashlib.sha256(), 0, 0.0
+        with video.open("rb") as source:
+            while chunk := source.read(4 * 1024 * 1024):
+                check(); hasher.update(chunk); hashed += len(chunk)
+                now = time.monotonic()
+                if now-last > .3 or hashed == task["size"]:
+                    self.update(task_id, hash_bytes=hashed)
+                    last = now
+        source_digest = hasher.hexdigest()
+        stat = video.stat()
+        if [str(video),stat.st_size,stat.st_mtime_ns] != task["fingerprint"]:
+            raise TaskError("原视频在提取前发生变化，请重新选择视频。")
+        if task.get("source_sha256") and task["source_sha256"] != source_digest:
+            raise TaskError("原视频内容与此任务不一致，请新建任务。")
+        self.update(task_id, source_sha256=source_digest, stage="extracting", extract_progress=0,
+                    detail="在本机直接提取原音轨，不重新编码。")
+        last_progress = [0.0]
+        def progress(value):
+            check()
+            now = time.monotonic()
+            if now-last_progress[0] > .3 or value == 100:
+                self.update(task_id, extract_progress=value)
+                last_progress[0] = now
+        try:
+            audio = extract_audio(video, self.data_dir / "audio-temp" / task_id, source_digest, check, progress)
+        except AudioUnavailable as error:
+            check()
+            fields = dict(upload_kind="video", upload_size=task["size"], audio_offset_ms=0)
+            self.update(task_id, **fields); task.update(fields)
+            self.log(task_id, str(error), "warning")
+            return video
+        stat = video.stat()
+        if [str(video),stat.st_size,stat.st_mtime_ns] != task["fingerprint"]:
+            raise TaskError("原视频在提取期间发生变化，请重新选择视频。")
+        fields = dict(upload_kind="audio", upload_size=audio["size"], audio_codec=audio["codec"],
+                      audio_offset_ms=audio["offset_ms"], source_sha256=source_digest)
+        self.update(task_id, **fields); task.update(fields)
+        saved = (1-audio["size"]/task["size"])*100
+        comparison = f"上传量减少 {saved:.1f}%" if saved >= 0 else "音轨大小与原视频相近"
+        self.log(task_id, f"{'复用本机临时音轨' if audio['reused'] else '原音轨提取完成'}："
+                 f"{audio['codec']}，{audio['size']/1024**2:.2f} MiB；原视频 {task['size']/1024**2:.2f} MiB，{comparison}。")
+        return audio["path"]
+
+    def clear_audio(self, task_id):
+        try:
+            # task_id is generated by this app. Never delete paths read from task data.
+            if uuid.UUID(task_id).hex != task_id:
+                return
+            cleanup_audio(self.data_dir / "audio-temp" / task_id)
+        except (OSError, ValueError):
+            self.log(task_id, "临时音轨暂未清理，将在继续任务时再次尝试；不影响云端识别。", "warning")
+
+    def ensure_upload(self, task_id, task, key, client, stop, check, payload=None):
         video=Path(task["video"])
+        payload=Path(payload) if payload is not None else video
+        upload_stat=payload.stat()
+        upload_fingerprint=[upload_stat.st_size,upload_stat.st_mtime_ns]
+        upload_size=upload_stat.st_size
+        self.update(task_id, upload_size=upload_size)
+        task["upload_size"]=upload_size
+        media_label="音频" if task.get("upload_kind")=="audio" else "视频"
         scope=credential_scope(key)
         # Old versions did not compute content hashes. Keep same-task recovery,
         # but never invent a checksum or globally index an unverified old upload.
         if task.get("file_id") and not task.get("content_sha256") and time.time()-task.get("uploaded_at",0) < LIFETIME-EXPIRY_MARGIN:
             self.log(task_id,"沿用原任务的上传文件。此历史上传没有 SHA-256，未计入跨文件内容缓存。")
             return
-        self.update(task_id,stage="hashing",detail="读取全部文件内容并计算 SHA-256，查找可复用上传。",hash_bytes=0)
+        self.update(task_id,stage="hashing",detail=f"校验待上传{media_label}的完整内容，查找可复用上传。",hash_bytes=0,hash_size=upload_size)
         hasher=hashlib.sha256()
         hashed,last=0,0.0
-        with video.open("rb") as source:
+        with payload.open("rb") as source:
             while chunk:=source.read(4*1024*1024):
                 check();hasher.update(chunk);hashed+=len(chunk)
                 now=time.monotonic()
-                if now-last>.3 or hashed==task["size"]:
+                if now-last>.3 or hashed==upload_size:
                     self.update(task_id,hash_bytes=hashed)
                     last=now
         digest=hasher.hexdigest()
         stat=video.stat()
         if [str(video),stat.st_size,stat.st_mtime_ns] != task["fingerprint"]:
             raise TaskError("文件在内容校验期间发生变化，请重新选择视频。")
+        stat=payload.stat()
+        if [stat.st_size,stat.st_mtime_ns] != upload_fingerprint:
+            raise TaskError("待上传的文件在校验期间发生变化，请重新选择视频。")
         if task.get("content_sha256") and task["content_sha256"] != digest:
             raise TaskError("文件内容与原任务不一致，请新建任务。")
-        self.update(task_id,content_sha256=digest,credential_scope=scope)
+        self.update(task_id,content_sha256=digest)
         if task.get("file_id") and task.get("credential_scope")==scope and time.time()-task.get("uploaded_at",0) < LIFETIME-EXPIRY_MARGIN:
             return
         with self.lock:
@@ -413,7 +492,7 @@ class Manager:
                 task.update(file_id=cached["file_id"],uploaded_at=cached["uploaded_at"])
                 self.upload_cache.touch(scope,digest)
                 self.update(task_id,file_id=cached["file_id"],uploaded_at=cached["uploaded_at"],
-                            cache_reused=True,cache_expires_at=cached["expires_at"],bytes_uploaded=0,rate=0)
+                            credential_scope=scope,cache_reused=True,cache_expires_at=cached["expires_at"],bytes_uploaded=0,rate=0)
                 self.log(task_id,"文件内容相同：已复用有效期内的 MediaKit file_id，跳过上传。","success")
                 return
             self.update(task_id,stage="preparing",detail="未找到有效上传缓存，申请新的 MediaKit 上传地址。")
@@ -424,32 +503,36 @@ class Manager:
                 raise TaskError("上传地址或上传方法不符合官方接口约定。")
             headers={entry["key"]:entry["value"] for entry in credentials.get("upload_headers",[])}
             if not any(k.lower()=="content-type" for k in headers):
-                headers["Content-Type"]=mimetypes.guess_type(str(video))[0] or "video/mp4"
-            self.update(task_id,stage="uploading",detail="正在将视频上传至火山引擎。",bytes_uploaded=0,cache_reused=False)
-            self.log(task_id,"开始上传视频；进度根据实际发送的字节数计算。")
+                headers["Content-Type"]=({".m4a":"audio/mp4", ".mp3":"audio/mpeg", ".ogg":"audio/ogg", ".wav":"audio/wav", ".amr":"audio/amr"}.get(payload.suffix.lower())
+                    if media_label=="音频" else mimetypes.guess_type(str(payload))[0]) or "application/octet-stream"
+            self.update(task_id,stage="uploading",detail=f"正在将{media_label}上传至火山引擎。",bytes_uploaded=0,cache_reused=False)
+            self.log(task_id,f"开始上传{media_label}；进度根据实际发送的字节数计算。")
             started,last_update=time.monotonic(),[0.0]
             def progress(sent):
                 check();now=time.monotonic()
-                if now-last_update[0]>=.3 or sent==task["size"]:
+                if now-last_update[0]>=.3 or sent==upload_size:
                     self.update(task_id,bytes_uploaded=sent,rate=sent/max(now-started,.01))
                     last_update[0]=now
-            with video.open("rb") as stream:
-                tracked=ProgressFile(stream,task["size"],progress,stop)
+            with payload.open("rb") as stream:
+                tracked=ProgressFile(stream,upload_size,progress,stop)
                 uploaded=requests.put(credentials["upload_url"],data=tracked,headers=headers,timeout=(20,120))
                 sent_digest=tracked.hasher.hexdigest()
                 sent_bytes=stream.tell()
             check()
             if not uploaded.ok:
-                raise TaskError(f"视频上传失败（HTTP {uploaded.status_code}）。")
-            if sent_digest!=digest or sent_bytes!=task["size"]:
+                raise TaskError(f"{media_label}上传失败（HTTP {uploaded.status_code}）。")
+            if sent_digest!=digest or sent_bytes!=upload_size:
                 raise TaskError("上传的数据与校验的文件内容不一致，未提交识别；请重新选择视频。")
+            stat=video.stat()
+            if [str(video),stat.st_size,stat.st_mtime_ns] != task["fingerprint"]:
+                raise TaskError("原视频在上传期间发生变化，未提交识别。")
             file_id=credentials["file_id"]
             file_id=file_id if file_id.startswith("mediakit://") else "mediakit://"+file_id
             uploaded_at=time.time()
-            cached=self.upload_cache.record(scope,digest,file_id,size=task["size"],name=video.name,uploaded_at=uploaded_at)
+            cached=self.upload_cache.record(scope,digest,file_id,size=upload_size,name=video.name,uploaded_at=uploaded_at)
             task.update(file_id=file_id,uploaded_at=uploaded_at)
             self.update(task_id,file_id=file_id,uploaded_at=uploaded_at,cache_expires_at=cached["expires_at"],
-                        rate=0,bytes_uploaded=task["size"])
+                        credential_scope=scope,rate=0,bytes_uploaded=upload_size)
             self.log(task_id,"上传完成，已保存 file_id、完整内容 SHA-256 和 30 天到期时间。")
         finally:
             gate.release()
@@ -472,11 +555,21 @@ class Manager:
             if Path(task["output"]).exists():
                 raise TaskError("字幕目标已存在，未覆盖。")
             self.update(task_id, started_at=task.get("started_at", time.time()))
+            if task.get("task_id") and task.get("extract_audio"):
+                self.clear_audio(task_id)
             if not task.get("task_id"):
-                self.ensure_upload(task_id,task,key,client,stop,check)
+                reference_ready=(task.get("extract_audio") and task.get("file_id")
+                    and task.get("credential_scope")==credential_scope(key)
+                    and time.time()-task.get("uploaded_at",0)<LIFETIME-EXPIRY_MARGIN)
+                if not reference_ready:
+                    payload=self.prepare_audio_input(task_id,task,check)
+                    self.ensure_upload(task_id,task,key,client,stop,check,payload)
+                if task.get("extract_audio"):
+                    self.clear_audio(task_id)
                 check()
                 self.update(task_id, stage="submitting", detail="提交纯语音识别任务，输出 SRT。")
-                body = {"video_url": task["file_id"], "transcription_mode": "asr_only", "output_format": "srt",
+                input_field="audio_url" if task.get("upload_kind")=="audio" else "video_url"
+                body = {input_field: task["file_id"], "transcription_mode": "asr_only", "output_format": "srt",
                         "enable_speaker_info": task["speaker_info"], "client_token": task["client_token"]}
                 if task["language"] != "auto":
                     body["language"] = task["language"]
@@ -524,6 +617,8 @@ class Manager:
                     if not subtitle.ok:
                         raise TaskError(f"字幕下载失败（HTTP {subtitle.status_code}）。链接生成后 24 小时有效。")
                     text, count = validate_srt(subtitle.content.decode("utf-8-sig"))
+                    if task.get("upload_kind")=="audio" and task.get("audio_offset_ms"):
+                        text,count=validate_srt(shift_srt(text,task["audio_offset_ms"]))
                     output = Path(task["output"])
                     # Exclusive creation: never replace an existing user subtitle.
                     with output.open("x", encoding="utf-8-sig", newline="\n") as target:

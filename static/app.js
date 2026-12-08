@@ -1,6 +1,6 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const activeStages = new Set(["queued", "hashing", "preparing", "uploading", "submitting", "recognizing", "downloading"]);
+const activeStages = new Set(["queued", "hashing", "extracting", "preparing", "uploading", "submitting", "recognizing", "downloading"]);
 let token = "", tasks = [], selectedId = null, filter = "all", keyConfigured = false, outputFollowsVideo = true;
 let probeTimer, toastTimer, pollBusy = false;
 let rememberLoaded = false, remembered = false;
@@ -185,11 +185,12 @@ function renderSubmission() {
   $("submissionSkippedList").innerHTML=skipped.map(item => `<li>${escapeHtml(item.video?.split(/[\\/]/).pop() || "视频")}：${escapeHtml(item.reason)}</li>`).join("");
 }
 function compactProgress(task) {
-  const percentage = value => Math.floor(Math.min(100, Math.max(0, (value || 0) / (task.size || 1) * 100)));
+  const percentage = (value,total) => Math.floor(Math.min(100, Math.max(0, (value || 0) / (total || 1) * 100)));
   const waited = task.cloud_started_at ? `已等待 ${duration(Math.max(0, Date.now()/1000-task.cloud_started_at))}` : "正在等待云端结果";
   switch (task.stage) {
-    case "hashing": return {percent:percentage(task.hash_bytes),label:`内容校验 ${percentage(task.hash_bytes)}%`,meta:`${bytes(task.hash_bytes || 0)} / ${bytes(task.size)}`,kind:"hashing"};
-    case "uploading": return {percent:percentage(task.bytes_uploaded),label:`上传 ${percentage(task.bytes_uploaded)}%`,meta:`${bytes(task.bytes_uploaded || 0)} / ${bytes(task.size)}${task.rate ? " · " + bytes(task.rate) + "/s" : ""}`,kind:"uploading"};
+    case "hashing": { const total=task.hash_size || task.size,p=percentage(task.hash_bytes,total); return {percent:p,label:`内容校验 ${p}%`,meta:`${bytes(task.hash_bytes || 0)} / ${bytes(total)}`,kind:"hashing"}; }
+    case "extracting": { const p=Math.floor(task.extract_progress || 0); return {percent:p,label:`提取原音轨 ${p}%`,meta:"仅在本机处理，不重新编码",kind:"hashing"}; }
+    case "uploading": { const total=task.upload_size || task.size,p=percentage(task.bytes_uploaded,total); return {percent:p,label:`上传${task.upload_kind==="audio" ? "音频" : "视频"} ${p}%`,meta:`${bytes(task.bytes_uploaded || 0)} / ${bytes(total)}${task.rate ? " · " + bytes(task.rate) + "/s" : ""}`,kind:"uploading"}; }
     case "queued": return {percent:0,label:"等待处理",meta:"等待可用处理名额",kind:"queued"};
     case "recognizing": return {percent:null,label:"云端识别中",meta:waited+(task.cache_reused ? " · 已复用上传" : ""),kind:"indeterminate"};
     case "completed": return {percent:100,label:`已保存 ${task.cue_count || 0} 条字幕`,meta:"字幕已保存到本地",kind:"completed"};
@@ -285,13 +286,14 @@ function updateProgress(taskId=selectedId,root=document.getElementById("taskDeta
   $("stageBadge").textContent = task.stage_label;
   $("stageBadge").className = "badge " + stageClass(task);
   $("progressCaption").textContent = task.stage === "completed" ? "字幕已保存到本地。" : "实时查看当前任务状态。";
-  const percent = Math.min(100, Math.max(0, (task.bytes_uploaded || 0) / task.size * 100));
+  const uploadSize=task.upload_size || task.size;
+  const percent = Math.min(100, Math.max(0, (task.bytes_uploaded || 0) / uploadSize * 100));
   const track = $("progressTrack"); track.className = "progress-track";
   $("progressValue").classList.remove("text-value");
   $("progressFill").style.width = percent + "%";
-  $("progressBytes").textContent = `${bytes(task.bytes_uploaded || 0)} / ${bytes(task.size)}`;
+  $("progressBytes").textContent = `${bytes(task.bytes_uploaded || 0)} / ${bytes(uploadSize)}`;
   $("progressRate").textContent = task.stage === "uploading" && task.rate ? bytes(task.rate) + "/s" : "";
-  $("progressSub").textContent = "视频上传进度";
+  $("progressSub").textContent = task.upload_kind==="audio" ? "原音轨上传进度" : "视频上传进度";
   $("progressValue").innerHTML = Math.floor(percent) + "<small>%</small>";
   if (["preparing", "submitting", "recognizing", "downloading"].includes(task.stage)) {
     track.classList.add("indeterminate"); $("progressValue").classList.add("text-value");
@@ -302,18 +304,30 @@ function updateProgress(taskId=selectedId,root=document.getElementById("taskDeta
   }
   if (task.stage === "queued") { $("progressSub").textContent = "等待本地任务队列"; }
   if (task.stage === "hashing") {
-    const hashed = Math.min(100, (task.hash_bytes || 0) / task.size * 100);
+    const hashSize=task.hash_size || task.size;
+    const hashed = Math.min(100, (task.hash_bytes || 0) / hashSize * 100);
     $("progressFill").style.width = hashed + "%";
     $("progressValue").innerHTML = Math.floor(hashed) + "<small>%</small>";
     $("progressSub").textContent = "校验文件内容";
-    $("progressBytes").textContent = `${bytes(task.hash_bytes || 0)} / ${bytes(task.size)}`;
+    $("progressBytes").textContent = `${bytes(task.hash_bytes || 0)} / ${bytes(hashSize)}`;
     $("progressRate").textContent = "SHA-256";
+  }
+  if (task.stage === "extracting") {
+    const extracted=Math.floor(task.extract_progress || 0);
+    $("progressFill").style.width=extracted+"%";
+    $("progressValue").innerHTML=extracted+"<small>%</small>";
+    $("progressSub").textContent="本地提取原音轨";
+    $("progressBytes").textContent="不重新编码，保留原音轨";
+    $("progressRate").textContent="";
   }
   if (task.cache_reused && task.stage === "recognizing") $("progressBytes").textContent = "已复用上传文件 · 每 30 秒查询状态";
   if (task.stage === "completed") { track.classList.add("complete"); $("progressFill").style.width = "100%"; $("progressValue").innerHTML = "100<small>%</small>"; $("progressSub").textContent = "字幕生成完成"; $("progressBytes").textContent = `${task.cue_count} 条字幕`; $("progressRate").textContent = "UTF-8 · SRT"; }
   if (task.stage === "failed" || task.stage === "paused") { track.classList.add(task.stage); $("progressValue").classList.add("text-value"); $("progressValue").textContent = task.stage_label; $("progressSub").textContent = task.cloud_failed ? "云端任务已失败" : "任务记录已保留"; }
   const step = task.stage === "completed" ? 3 : task.stage === "downloading" ? 2 : (task.task_id || task.stage === "submitting" || task.stage === "recognizing") ? 1 : 0;
   root.querySelectorAll(".steps li").forEach((li,i) => { li.classList.toggle("done", i < step); li.classList.toggle("current", i === step && activeStages.has(task.stage)); });
+  const uploadStep=root.querySelector('.steps li[data-step="upload"]');
+  uploadStep.querySelector("strong").textContent=task.stage==="extracting" ? "提取音轨" : task.upload_kind==="audio" ? "上传音频" : "上传视频";
+  uploadStep.querySelector("small").textContent=task.stage==="extracting" ? "在本机处理" : task.upload_kind==="audio" ? "原音轨直接上传" : "本地文件直接上传";
   $("taskMessage").textContent = task.stage === "completed" ? task.output : task.detail;
   $("taskMessage").className = "task-message" + (task.stage === "failed" ? " error" : task.stage === "completed" ? " success" : "");
   $("uploadCredentialHelp").hidden = !(task.stage === "failed" && !task.task_id && !task.bytes_uploaded && (task.error_code === "AccessDenied" || String(task.error || "").includes("AccessDenied")) && (task.error_stage === "/tools-sync/request-media-upload-url" || (task.logs || []).some(entry => entry.text.includes("申请官方上传地址"))));
@@ -357,6 +371,11 @@ function renderHistory() {
   });
 }
 function render(snapshot) {
+  $("audioToolHint").textContent=snapshot.audio_extraction_available===undefined
+    ? "此选项需更新后端后生效，当前运行中的任务保持原流程。请等任务结束后再重启服务。"
+    : snapshot.audio_extraction_available
+    ? "不重新编码；上传成功后删除临时音频，失败或暂停时保留以便重试。不兼容时上传原视频。"
+    : "未检测到 FFmpeg 与 ffprobe，暂时上传原视频。可放入软件的 tools/ffmpeg 目录后再试。";
   tasks = snapshot.tasks; keyConfigured = snapshot.key_configured; remembered = snapshot.key_remembered; if (!rememberLoaded) { $("rememberKey").checked=remembered; rememberLoaded=true; } syncKey();
   if (!concurrencyLoaded) { $("parallelism").value=String(snapshot.parallelism || 1); concurrencyLoaded=true; }
   updateSubmissionGroups();
@@ -462,7 +481,7 @@ $("taskForm").onsubmit = async event => {
     if (!keyConfigured && !$("apiKey").value.trim()) { openSettings(); $("apiKey").focus(); throw new Error("请先在接入设置中填写 MediaKit API Key。"); }
     await applyKey();
     const batchId=crypto.randomUUID().replaceAll("-", ""), submittedAt=Date.now()/1000;
-    const shared = {language:$("language").value, speaker_info:$("speakerInfo").checked, force_upload:$("forceUpload").checked,batch_id:batchId};
+    const shared = {language:$("language").value, speaker_info:$("speakerInfo").checked, force_upload:$("forceUpload").checked,extract_audio:$("extractAudio").checked,batch_id:batchId};
     if (selectedPaths.length > 1) {
       const output_dir=$("batchSameFolder").checked ? "" : $("batchOutputDir").value.trim();
       if (!$("batchSameFolder").checked && !output_dir) throw new Error("请选择批量字幕保存的文件夹。");

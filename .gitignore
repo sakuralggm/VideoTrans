@@ -29,5 +29,6 @@ htmlcov/
 *.tmp
 /outputs/
 /work/
+/tools/ffmpeg/
 .DS_Store
 Thumbs.db
