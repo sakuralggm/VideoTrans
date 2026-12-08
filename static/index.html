@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>VideoTrans · 字幕工作台</title>
+  <meta name="description" content="选择本地视频，使用豆包语音生成带时间轴的 SRT 字幕。">
+  <link rel="icon" href="/favicon.svg"><link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="brand" href="/"><span class="brand-icon"><i></i><i></i><i></i><i></i></span><span>VideoTrans<small>本地字幕工作台</small></span></a>
+    <div class="nav-label">工作空间</div>
+    <a class="nav-item active" href="#workspace"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M7 10h4m-4 4h3m4-4h3m-3 4h3"/></svg>视频转字幕</a>
+    <a class="nav-item" href="#history"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 2 7M4 4v7h7m1-4v5l3 2"/></svg>任务记录<span id="navCount">0</span></a>
+    <a class="nav-item" href="#uploadCache"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 4 16 4 16 0V5M4 12v7c0 4 16 4 16 0v-7"/></svg>上传缓存<span id="navCacheCount">0</span></a>
+    <div class="sidebar-footer"><div class="header-status"><span class="local-dot"></span><span id="connectionText">正在连接本地服务</span></div><small>v1.2.0 · 127.0.0.1</small><button id="shutdownApp" type="button">退出本地服务</button></div>
+  </aside>
+
+  <main id="workspace" aria-label="字幕工作台">
+    <div class="workspace-grid">
+      <section class="card configuration">
+        <div class="card-heading"><div><h2>新建字幕任务</h2><p id="configurationStatus">凭证未设置</p></div><button class="button secondary compact" id="openSettings" type="button" aria-haspopup="dialog">接入与高级设置</button></div>
+        <form id="taskForm">
+          <div class="task-fields">
+          <label class="field-label" for="videoPath">视频文件</label>
+          <div class="file-zone" id="fileZone">
+            <div class="file-icon"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6"/><path d="m10 11 5 3-5 3z"/></svg></div>
+            <div class="file-summary"><strong id="videoName">选择要识别的视频</strong><span id="videoMeta">支持 MP4 / MOV / M4V，最长 5 小时</span></div>
+            <button class="button secondary compact" type="button" id="browseVideo">选择视频（可多选）</button>
+          </div>
+          <input id="videoPath" class="path-input" placeholder="也可以直接填写视频的完整路径" autocomplete="off" spellcheck="false">
+          <div id="batchSelection" class="batch-selection" hidden><div class="batch-heading"><strong id="batchSummary"></strong><button id="clearSelection" class="text-button" type="button">清空选择</button></div><div id="selectedVideos" class="selected-videos"></div></div>
+          <div class="field-label output-label"><label id="outputLabel" for="outputPath">字幕保存位置</label><button class="text-button" id="resetOutput" type="button">恢复默认</button></div>
+          <div class="input-action" id="singleOutput"><input id="outputPath" placeholder="默认与视频同目录、同名 .srt" spellcheck="false"><button id="browseOutput" class="button secondary" type="button">选择位置</button></div>
+          <div id="batchOutput" hidden><label class="checkbox-field"><input type="checkbox" id="batchSameFolder" checked><span>每个视频所在文件夹，同名 .srt</span></label><div class="input-action" id="batchDirectoryRow" hidden><input id="batchOutputDir" placeholder="批量字幕统一保存的文件夹" spellcheck="false"><button id="browseDirectory" class="button secondary" type="button">选择文件夹</button></div></div>
+          <p class="output-hint">默认与视频同目录，已有字幕不会被覆盖。</p>
+          <div class="task-options"><div><label class="field-label" for="language">识别语种</label><select id="language"><option value="zh-CN">中文普通话</option><option value="auto">自动识别</option><option value="en-US">英语</option><option value="yue-CN">粤语</option><option value="ja-JP">日语</option></select></div><div><label class="field-label" for="parallelism">同时处理</label><select id="parallelism"><option value="1">1 个视频</option><option value="2">2 个视频</option><option value="3">3 个视频</option><option value="4">4 个视频</option><option value="5">5 个视频</option><option value="10">10 个视频</option><option value="20">20 个视频</option></select></div></div>
+          </div>
+          <div class="form-footer">
+          <div id="formError" class="form-error" role="alert" hidden></div>
+          <div id="batchResult" class="batch-result" role="status" hidden></div>
+          <button type="submit" class="button primary start-button" id="startTask"><svg viewBox="0 0 24 24"><path d="m9 5 11 7-11 7z"/></svg>开始生成字幕</button>
+          <p class="billing-note">纯语音识别 · 按豆包语音实际用量计费，试用抵扣以控制台为准</p>
+          </div>
+        </form>
+      </section>
+
+      <section class="card task-board batch-board" id="currentSubmission" aria-labelledby="submissionHeading">
+        <div class="card-heading"><div><h2 id="submissionHeading">本次提交 <span id="submissionCount" class="queue-count">0</span></h2><p>按批次查看任务</p></div></div>
+        <div class="queue-toolbar"><select id="submissionSelect" aria-label="选择提交批次"><option value="">暂无提交记录</option></select><div id="submissionSummary" class="submission-summary" role="status">还没有提交任务</div><div class="submission-progress" id="submissionProgress" role="progressbar" aria-label="本批已结束任务数" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><span class="submission-success" id="submissionSuccess"></span><span class="submission-failed" id="submissionFailed"></span></div><div class="submission-counts" role="group" aria-label="本批任务状态筛选"><button type="button" class="selected" data-submission-filter="all" aria-pressed="true">全部 <strong>0</strong></button><button type="button" data-submission-filter="completed" aria-pressed="false">成功 <strong>0</strong></button><button type="button" class="failure-filter" data-submission-filter="failed" aria-pressed="false">失败 <strong>0</strong></button><button type="button" data-submission-filter="running" aria-pressed="false">处理中 <strong>0</strong></button><button type="button" data-submission-filter="queued" aria-pressed="false">排队 <strong>0</strong></button><button type="button" data-submission-filter="paused" aria-pressed="false">已暂停 <strong>0</strong></button></div></div>
+        <div class="submission-search"><input id="submissionSearch" type="search" placeholder="搜索视频名称" aria-label="搜索本次提交视频名称" autocomplete="off"><span id="submissionShown" role="status"></span></div>
+        <div class="queue-list" id="submissionList" aria-label="本批任务进度列表"></div><div id="emptySubmission" class="empty-history"><span>还没有提交任务</span><small>每次点击开始，会创建独立的提交批次。</small></div><details id="submissionSkipped" class="submission-skipped" hidden><summary id="submissionSkippedCount"></summary><ul id="submissionSkippedList"></ul></details><div class="queue-footnote">点击“失败”只看这一批失败的视频；切换批次可回看之前的提交。</div>
+      </section>
+
+      <section class="card progress-card" id="taskDetails" aria-labelledby="detailHeading" aria-live="polite">
+        <div class="card-heading"><div><h2 id="detailHeading">当前任务详情</h2><p id="progressCaption">选择“本次提交”中的视频查看详情。</p></div><span id="stageBadge" class="badge idle">待开始</span><button type="button" class="details-close" id="closeDetails" aria-label="关闭任务详情">×</button></div>
+        <div id="emptyProgress" class="empty-progress"><div class="wave-art"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><h3>查看一个任务的详细进度</h3><p>点击任务列表中的视频，<br>查看上传、识别和保存状态及活动记录。</p><span class="format-chip">SRT · UTF-8 · 带时间轴</span></div>
+        <div id="activeProgress" hidden>
+          <div class="current-file"><span class="mini-file">CC</span><div><strong id="currentName"></strong><span id="currentDetail"></span></div></div>
+          <div class="progress-number-row"><strong id="progressValue">0<small>%</small></strong><span id="progressSub">准备开始</span></div>
+          <div class="progress-track" id="progressTrack"><div id="progressFill"></div></div>
+          <div class="progress-info"><span id="progressBytes">—</span><span id="progressRate">—</span></div>
+          <ol class="steps"><li data-step="upload"><span></span><div><strong>上传视频</strong><small>本地文件直接上传</small></div></li><li data-step="recognition"><span></span><div><strong>语音识别</strong><small>豆包语音 2.0</small></div></li><li data-step="save"><span></span><div><strong>保存字幕</strong><small>下载并校验 SRT</small></div></li></ol>
+          <div class="task-message" id="taskMessage"></div>
+          <div id="uploadCredentialHelp" class="upload-credential-help" hidden><strong>请先更换为 MediaKit 专用 Key</strong><p>这次请求停在申请上传地址，视频尚未上传。到 AI MediaKit 的“基础配置 → API Key 管理”创建专用 Key，打开“接入与高级设置”，输入并点击“应用凭证”，然后继续原任务。</p><a href="https://console.volcengine.com/imp/ai-mediakit/settings" target="_blank" rel="noreferrer">打开 MediaKit API Key 管理</a></div>
+          <div class="task-actions"><button id="pauseTask" class="button secondary" type="button" hidden>暂停本地等待</button><button id="resumeTask" class="button primary" type="button" hidden>继续原任务</button><button id="openOutput" class="button secondary" type="button" hidden>打开字幕文件夹</button><a id="downloadOutput" class="button primary" hidden>下载 SRT</a></div>
+          <div class="activity-header"><h3>活动记录</h3><span id="elapsedLabel"></span></div><div class="activity-log" id="activityLog"></div>
+        </div>
+        <div class="progress-footnote"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6z"/><path d="m8 12 3 3 5-6"/></svg><span>视频仅上传到火山引擎，字幕保存到你选择的本地位置。</span></div>
+      </section>
+      <div class="history-workspace" id="historyWorkspace">
+      <section class="card history-card" id="history"><div class="card-heading"><div><h2>全部任务记录 <span id="historyCount">0</span></h2><p>点击“查看详情”在右侧展开，不影响上方当前任务。</p></div><div class="history-filters" role="group" aria-label="任务记录筛选"><button type="button" class="selected" data-filter="all">全部</button><button type="button" data-filter="active">进行中</button><button type="button" data-filter="failed">失败</button><button type="button" data-filter="completed">已完成</button></div></div><div class="history-toolbar"><input id="historySearch" type="search" placeholder="搜索视频名称" aria-label="搜索任务记录" autocomplete="off"><span id="historyShown"></span></div><div class="table-scroll history-table"><table><thead><tr><th>视频名称</th><th>时长 / 大小</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead><tbody id="historyBody"></tbody></table></div><div id="emptyHistory" class="empty-history"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8m-8 4h8m-8 4h5"/></svg><span>还没有任务记录</span><small>开始第一个任务后，它会出现在这里。</small></div></section>
+        <aside class="history-details" id="historyDetails" aria-labelledby="history-detailHeading" aria-hidden="true" inert></aside>
+      </div>
+    </div>
+    <section class="card history-card" id="uploadCache">
+      <div class="card-heading"><div><h2>上传缓存 <span id="cacheCount">0</span></h2><p>按文件内容匹配，可跨文件名和路径复用；仅显示当前凭证的记录。</p></div><button class="button secondary compact" id="refreshCache" type="button">刷新缓存</button></div>
+      <div class="history-toolbar"><input id="cacheSearch" type="search" placeholder="搜索视频名称" aria-label="搜索上传缓存视频名称" autocomplete="off"><span id="cacheShown" role="status"></span></div>
+      <div class="table-scroll"><table><thead><tr><th>首次上传文件 / SHA-256</th><th>大小</th><th>状态</th><th>预计到期</th><th>复用次数</th></tr></thead><tbody id="cacheBody"></tbody></table></div>
+      <div class="empty-history" id="emptyCache"><span>尚无可按内容匹配的上传记录</span><small>新上传会自动保存记录；历史任务仍可继续原任务。</small></div>
+    </section>
+  </main>
+</div>
+<dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsHeading">
+  <div class="settings-heading"><div><h2 id="settingsHeading">接入与高级设置</h2><p>凭证与不常用的识别选项</p></div><button id="closeSettings" type="button" class="button secondary compact" autofocus aria-label="关闭接入与高级设置">× 关闭</button></div>
+  <div class="settings-body">
+    <div id="settingsMessage" class="settings-message" role="status" hidden></div>
+          <div class="credential-box">
+            <div class="credential-heading"><label for="apiKey">AI MediaKit 专用 API Key</label><span id="keyStatus" class="key-status">未设置</span></div>
+            <p class="key-source-note">从 <a href="https://console.volcengine.com/imp/ai-mediakit/settings" target="_blank" rel="noreferrer">AI MediaKit → 基础配置 → API Key 管理</a> 创建。不要填豆包语音控制台的 API Key 或 Access Token。</p>
+            <div class="key-input-wrap"><input id="apiKey" type="password" placeholder="粘贴在 AI MediaKit 控制台创建的专用 Key" autocomplete="off" spellcheck="false"><button id="toggleKey" type="button" title="显示或隐藏 API Key" aria-label="显示 API Key"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg></button></div>
+            <div class="remember-row"><label><input type="checkbox" id="rememberKey"><span>在本机记住</span></label><span>Windows 账户加密保存</span></div>
+            <div class="credential-bottom"><span id="credentialHint">未勾选时，仅在内存中使用</span><div><button class="text-button" type="button" id="setKey">应用凭证</button><button class="text-button muted" type="button" id="forgetKey">清除</button></div></div>
+          </div>
+          <div class="setup-hint"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg><div>首次使用需创建 <a href="https://console.volcengine.com/imp/ai-mediakit/settings" target="_blank" rel="noreferrer">MediaKit API Key</a>，并完成<a href="https://console.volcengine.com/imp/ai-mediakit/settings?tab=authorization" target="_blank" rel="noreferrer">豆包语音授权</a>。语音页的 Access Token 与 MediaKit Key 不同。</div></div>
+
+    <div class="advanced-options"><h3>识别选项</h3><label class="checkbox-field"><input type="checkbox" id="speakerInfo"><span>在字幕中标记说话人</span></label>          <label class="checkbox-field cache-option"><input type="checkbox" id="forceUpload"><span>忽略上传缓存，重新上传</span></label>
+          <p class="field-hint">默认按完整文件的 SHA-256 匹配，30 天内相同内容可跳过上传。再次识别仍会消耗语音用量。</p>
+</div>
+    <p class="concurrency-hint">每批最多选择 100 个视频，最多同时处理 20 个，其余自动排队。请按豆包语音实际并发配额设置；MediaKit 的 20 个任务上限不代表语音服务也有 20 路。</p>
+    <div class="advanced-options alignment-settings">
+      <h3>页面滚动</h3>
+      <label class="checkbox-field"><input type="checkbox" id="alignmentEnabled" checked><span>启用自动对齐</span></label>
+      <p class="field-hint">滚动停下后，将附近的“全部任务记录”或“上传缓存”对齐到一屏内。关闭后仍可在表格边界继续滚动整页。</p>
+      <div id="alignmentSpeedControls">
+        <div class="alignment-speed-heading"><label for="alignmentDuration">对齐速度</label><output id="alignmentDurationLabel" for="alignmentDuration">0.8 秒完成</output></div>
+        <input type="range" id="alignmentDuration" min="300" max="2000" step="100" value="800" aria-describedby="alignmentSpeedHint">
+        <div class="alignment-range-labels"><span>更快</span><span>更慢</span></div>
+        <p class="field-hint" id="alignmentSpeedHint">可调节为 0.3～2 秒，时间越长越缓慢。修改立即生效，并记住在当前浏览器。</p>
+      </div>
+    </div>
+  </div>
+  <div class="settings-footer">识别选项在开始任务时生效；修改凭证后请点击“应用凭证”。</div>
+</dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<button type="button" id="detailBackdrop" class="details-backdrop" aria-label="关闭详情遮罩" tabindex="-1" hidden></button>
+<script src="/app.js"></script>
+</body>
+</html>

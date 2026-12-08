@@ -1,0 +1,33 @@
+# Local credentials, task history, content hashes and upload identifiers
+/data/
+*.dpapi
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python environments and generated files
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage*
+
+# Local media, subtitles and temporary output
+*.mp4
+*.mov
+*.m4v
+*.mp3
+*.wav
+*.srt
+*.log
+*.tmp
+/outputs/
+/work/
+.DS_Store
+Thumbs.db
