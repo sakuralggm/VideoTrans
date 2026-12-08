@@ -2,6 +2,13 @@
 
 运行在本机的 Web 字幕工作台：选择本地视频，经火山引擎 AI MediaKit 与豆包语音生成 SRT 字幕。
 
+## 常用链接
+
+1. [调用的 API 文档](https://docs.volcengine.com/docs/doubao-voice/task-submission-http-1?lang=zh&_vtm_=a106466.b106468.0_0.0_0.0.271_7716842951519241764)
+2. [费用管理](https://console.volcengine.com/finance/account-overview)
+3. [豆包语音控制台](https://console.volcengine.com/speech/new/overview?chargeType=postpaid&productQueryId=10039&projectName=default)
+4. [AI MediaKit 控制台](https://console.volcengine.com/imp/ai-mediakit/settings?projectName=default)
+
 ## 启动
 
 准备 Windows、Python 3.10 或更新版本，然后在软件目录运行：
