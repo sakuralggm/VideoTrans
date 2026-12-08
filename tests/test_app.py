@@ -202,6 +202,50 @@ class LocalServerTests(unittest.TestCase):
 
 
 class ApiFailureTests(unittest.TestCase):
+    def test_empty_output_is_not_misreported_as_a_permission_error(self):
+        failure = app.ApiFailure("InvalidParameter", "trace-empty", path="/tools/smart-transcribe",
+            message="process failed, status_code=6, message=output is empty", param="audio_url")
+        self.assertIn("output is empty", str(failure))
+        self.assertIn("未生成字幕", str(failure))
+        self.assertNotIn("权限", str(failure))
+        self.assertEqual(failure.param, "audio_url")
+
+    def test_error_details_redact_credentials_and_signed_url_queries(self):
+        message = app.safe_service_message("failed https://example.test/file?Signature=temporary-secret "
+            "Bearer bearer-secret api_key=another-secret literal-secret", "literal-secret")
+        for secret in ["temporary-secret", "bearer-secret", "another-secret", "literal-secret"]:
+            self.assertNotIn(secret, message)
+        self.assertIn("https://example.test/file", message)
+
+    def test_cloud_failure_message_is_saved_for_the_user(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            video = root / "课程.mp4"
+            write_mp4(video)
+            client = FakeClient("offline-diagnostic-key")
+            original = client.call
+            def call(method, path, **kwargs):
+                if method == "GET":
+                    return {"status":"failed", "request_id":"trace-empty", "error":{
+                        "code":"InvalidParameter", "message":"output is empty", "param":"video_url"}}
+                return original(method,path,**kwargs)
+            client.call = call
+            manager = app.Manager(root / "data",client_factory=lambda key:client,start_worker=False)
+            manager.set_key("offline-diagnostic-key")
+            task_id=manager.create({"video":str(video),"extract_audio":False})["id"]
+            def upload(url,data,**kwargs):
+                while data.read(8192):
+                    pass
+                return Response()
+            with patch.object(app.requests,"put",side_effect=upload):
+                manager.run_task(task_id,manager.key)
+            task=manager.tasks[task_id]
+            self.assertTrue(task["cloud_failed"])
+            self.assertEqual(task["cloud_message"],"output is empty")
+            self.assertEqual(task["error_stage"],"/tools/smart-transcribe")
+            self.assertIn("output is empty",task["detail"])
+            self.assertNotIn("权限",task["detail"])
+
     def test_rate_limit_retries_keep_same_idempotency_token(self):
         client = app.ApiClient("offline-test-credential")
         denied = requests.Response()

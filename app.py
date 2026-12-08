@@ -10,6 +10,7 @@ import json
 import mimetypes
 import os
 import random
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -62,17 +63,37 @@ class Paused(Exception):
     pass
 
 
+def safe_service_message(value, key=""):
+    message=str(value or "")
+    if key:
+        message=message.replace(key,"[redacted]")
+    def strip_query(match):
+        parsed=urlsplit(match.group(0))
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+    message=re.sub(r"https?://[^\s\"'<>]+",strip_query,message)
+    message=re.sub(r"(?i)Bearer\s+[^\s\"'<>]+","Bearer [redacted]",message)
+    message=re.sub(r"(?i)((?:api[_-]?key|access[_-]?token|secret[_-]?key|signature)\s*[=:]\s*)[^\s,;\"'<>]+",r"\1[redacted]",message)
+    return message[:1000]
+
+
 class ApiFailure(Exception):
-    def __init__(self, code, request_id="", path="", http_status=None):
+    def __init__(self, code, request_id="", path="", http_status=None, message="", param=""):
         hints = {"AuthenticationFailed": "API Key 无效或已过期，请重新设置。",
                  "AuthenticationError": "API Key 缺失或无效，请使用 AI MediaKit 专用 API Key。",
                  "AccessDenied": "请检查 MediaKit 权限与豆包语音跨服务授权。",
-                 "Unauthorized": "请检查 API Key 和服务权限。"}
+                 "Unauthorized": "请检查 API Key 和服务权限。",
+                 "MissingParameter": "请求缺少必要参数，请查看云端说明。",
+                 "InvalidParameter": "输入参数或媒体处理条件不满足接口要求，请查看云端说明。",
+                 "SpeechPermissionDenied": "豆包语音访问被拒绝，请检查服务开通及跨服务授权。"}
         self.code = str(code)
         self.request_id = request_id
         self.path = path
         self.http_status = http_status
-        hint = hints.get(self.code, "请核查服务状态、跨服务授权及对应项目的权限。")
+        self.cloud_message = safe_service_message(message)
+        self.param = safe_service_message(param)
+        hint = hints.get(self.code, "云端处理未完成，请查看具体错误说明。")
+        if "output is empty" in self.cloud_message.lower():
+            hint = "云端处理输出为空，未生成字幕。可检查音轨或改用音频输入重试。"
         if path == "/tools-sync/request-media-upload-url" and (
             self.code in {"AccessDenied", "AuthenticationError", "AuthenticationFailed", "Unauthorized"}
             or http_status in {401, 403}
@@ -81,7 +102,10 @@ class ApiFailure(Exception):
                     "“基础配置 → API Key 管理”创建的专用 Key，不要填写豆包语音控制台的 Key。"
                     "若已使用 MediaKit Key，请核查 MediaKit 服务状态及该 Key 的访问权限。")
         super().__init__(hint
-                         + f" 错误码：{self.code}" + (f"；请求 ID：{request_id}" if request_id else ""))
+                         + f" 错误码：{self.code}"
+                         + (f"；云端说明：{self.cloud_message}" if self.cloud_message else "")
+                         + (f"；参数：{self.param}" if self.param else "")
+                         + (f"；请求 ID：{request_id}" if request_id else ""))
 
 
 class ApiClient:
@@ -122,7 +146,10 @@ class ApiClient:
                 continue
             request_id = (result.get("request_id") or result.get("requestId")
                           or response.headers.get("X-Tt-Logid") or response.headers.get("X-Request-Id", ""))
-            raise ApiFailure(code, request_id, path=path, http_status=response.status_code)
+            message=nested.get("message") or result.get("message") or ""
+            key=self.session.headers.get("Authorization","").removeprefix("Bearer ")
+            raise ApiFailure(code, request_id, path=path, http_status=response.status_code,
+                             message=safe_service_message(message,key),param=nested.get("param",""))
 
     def close(self):
         self.session.close()
@@ -598,13 +625,16 @@ class Manager:
                 status = result.get("status")
                 if status == "failed":
                     self.update(task_id, cloud_failed=True)
-                    error_code=(result.get("error") or {}).get("code","TaskFailed")
+                    cloud_error=result.get("error") or {}
+                    error_code=cloud_error.get("code","TaskFailed")
                     if error_code in {"DownloadFileError","DownloadFailed","MediaNotFound","FileNotFound"}:
                         current=self.tasks[task_id]
                         if current.get("cache_reused") and current.get("content_sha256"):
                             self.upload_cache.invalidate(credential_scope(key),current["content_sha256"])
                             self.log(task_id,"云端无法读取复用的文件，已将该缓存标记失效；可勾选强制重新上传后新建任务。","warning")
-                    raise ApiFailure(error_code,result.get("request_id",""))
+                    raise ApiFailure(error_code,result.get("request_id",""),path="/tools/smart-transcribe",
+                                     message=safe_service_message(cloud_error.get("message",""),key),
+                                     param=cloud_error.get("param",""))
                 if status == "completed":
                     self.update(task_id, cloud_finished=True)
                     subtitle_url = (result.get("result") or {}).get("subtitle_url")
@@ -643,7 +673,8 @@ class Manager:
                 self.update(task_id, stage="failed", detail=message, error=message, rate=0)
                 if isinstance(exc, ApiFailure):
                     self.update(task_id, error_code=exc.code, error_stage=exc.path,
-                                request_id=exc.request_id, http_status=exc.http_status)
+                                request_id=exc.request_id, http_status=exc.http_status,
+                                cloud_message=exc.cloud_message, error_param=exc.param)
                 self.log(task_id, message, "error")
         except Exception as exc:
             message = f"本地处理遇到异常（{type(exc).__name__}）。任务记录已保留。"
