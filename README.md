@@ -2,6 +2,10 @@
 
 运行在本机的 Web 字幕工作台：选择本地视频，经火山引擎 AI MediaKit 与豆包语音生成 SRT 字幕。
 
+目前主要是windows平台，有一些平台特有的程序，比如cmd, vbs等，但交给任何一个coding agent都能轻松适配。
+
+本项目初版是vibecoding的产物，但后期加入人工打磨细节，确保用的舒心。
+
 <img width="3810" height="1864" alt="PixPin_2026-12-10_15-13-54" src="https://github.com/user-attachments/assets/29bcb498-5e23-406f-a398-9bb4cfaa0362" />
 
 
