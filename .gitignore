@@ -30,5 +30,6 @@ htmlcov/
 /outputs/
 /work/
 /tools/ffmpeg/
+/VideoTrans.exe
 .DS_Store
 Thumbs.db

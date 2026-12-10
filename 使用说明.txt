@@ -1,8 +1,8 @@
 VideoTrans 本地 Web 字幕工作台
 
 启动
-双击“启动字幕工作台.vbs”，浏览器会打开 http://127.0.0.1:8765 。
-如没有打开，可双击 start.cmd 查看启动信息。
+双击 VideoTrans.exe，浅色窗口会显示启动步骤、动态进度条与等待时间，服务就绪后自动打开 http://127.0.0.1:8765 。
+如启动失败，会弹出提示；可查看 data/startup.log。关闭启动提示不会中断启动或已运行的任务。旧 CMD、VBS 入口已移除。
 软件目录：C:\software\VideoTrans
 
 首次准备

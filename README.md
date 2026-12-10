@@ -2,13 +2,11 @@
 
 运行在本机的 Web 字幕工作台：选择本地视频，经火山引擎 AI MediaKit 与豆包语音生成 SRT 字幕。
 
-目前主要是windows平台，有一些平台特有的程序，比如cmd, vbs等，但交给任何一个coding agent都能轻松适配。
+目前主要是windows平台，有一些平台特有的程序,。
 
 本项目初版是vibecoding的产物，但后期加入人工打磨细节，确保用的舒心。
 
 <img width="3810" height="1864" alt="PixPin_2026-12-10_15-13-54" src="https://github.com/user-attachments/assets/29bcb498-5e23-406f-a398-9bb4cfaa0362" />
-
-
 
 ## 常用链接
 
@@ -26,13 +24,22 @@ python -m pip install -r requirements.txt
 python app.py --open-browser
 ```
 
-也可以双击 `start.cmd` 或 `启动字幕工作台.vbs`。默认地址为 <http://127.0.0.1:8765>，服务仅监听本机。
+Windows 可以双击 `VideoTrans.exe` 启动，或右键选择“固定到开始”（部分 Windows 版本需先点“显示更多选项”）。默认地址为 [http://127.0.0.1:8765](http://127.0.0.1:8765)，服务仅监听本机。
+
+启动时会显示浅色提示窗口，包含当前步骤、动态进度条与已等待时间；服务就绪后自动打开网页并关闭提示。关闭提示只隐藏窗口，启动会继续。启动器会复用已运行的本地服务；启动失败时弹出提示，启动日志位于 `data/startup.log`。旧的 CMD、VBS 启动入口已移除。
+
+EXE 是启动器，仍依赖上述 Python 环境及完整的软件目录，请勿单独移动它；桌面或开始菜单应使用快捷方式。可设置 `VIDEOTRANS_PYTHON` 环境变量指定 `python.exe`，否则依次查找项目虚拟环境、`python/`、同级 `miniconda3/` 及系统 Python。从 Git 克隆后，在 Windows PowerShell 中运行下列命令生成 EXE（需要 Windows 的 .NET Framework 4.8/WPF 环境，使用系统自带编译器，无需下载打包依赖）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-launcher.ps1
+```
 
 在“接入与高级设置”中填写 **AI MediaKit 专用 API Key**，并在 MediaKit 控制台完成豆包语音授权。豆包语音控制台的 API Key、Access Token 与 MediaKit Key 不同。
 
 ## 使用
 
 - 支持 MP4、MOV、M4V，每批最多选择 100 个视频，同时处理数量可设为 1～20，其余自动排队。实际可用并发取决于账号服务配额。
+- 视频选择器记住上次选中视频所在的文件夹，刷新页面或重启后仍有效；取消选择不改变记录。目录失效时回退到当前输入路径或用户目录。
 - 字幕默认与视频同目录、同名，使用 `.srt` 后缀；可指定单个输出文件或批量输出文件夹，已有字幕不会被覆盖。
 - 新建任务、本次提交和当前任务详情在桌面宽度下等高显示。新建任务栏只有视频列表单独滚动，任务列表与日志也各自滚动。
 - 本次提交支持按视频名称搜索和状态筛选；历史记录与上传缓存支持名称搜索、固定表头和内部滚动。
