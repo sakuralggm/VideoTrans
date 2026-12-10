@@ -41,6 +41,14 @@ python app.py --open-browser
 - 默认优先用 FFmpeg 直接提取第一条原音轨后上传，不重新编码。上传量按音频大小计算，字幕仍保存为原视频同名 `.srt`；不兼容或音频超过接口限制时会上传原视频。
 - 可暂停本地等待并继续已有任务。关闭或刷新网页不停止后端；点击“退出本地服务”会停止服务。
 
+## 改造
+
+先把这句话复制给coding agent，安装火山引擎技能包再提出你的需求有助于提升效率。
+
+```
+请阅读 https://docs.volcengine.com/docs/zh/agent-toolkit/agent-auto-install-guide.md ，为当前 Agent 安装火山引擎技能包。并阅读‌了解https://docs.volcengine.com/docs/intelligent-processing/submit-intelligent-accurate-subtitle-recognition-task-api?lang=zh的文档内容
+```
+
 ## 本机数据
 
 `data/` 在运行时自动创建，包含任务记录、上传缓存，以及可选的 Windows DPAPI 加密凭证。这些数据不提交到 Git。未勾选“在本机记住”时，凭证仅用于当前后端进程。
