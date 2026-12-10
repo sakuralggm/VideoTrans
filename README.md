@@ -2,6 +2,10 @@
 
 运行在本机的 Web 字幕工作台：选择本地视频，经火山引擎 AI MediaKit 与豆包语音生成 SRT 字幕。
 
+<img width="3810" height="1864" alt="PixPin_2026-12-10_15-13-54" src="https://github.com/user-attachments/assets/29bcb498-5e23-406f-a398-9bb4cfaa0362" />
+
+
+
 ## 常用链接
 
 1. [调用的 API 文档](https://docs.volcengine.com/docs/doubao-voice/task-submission-http-1?lang=zh&_vtm_=a106466.b106468.0_0.0_0.0.271_7716842951519241764)
